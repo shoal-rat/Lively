@@ -46,9 +46,9 @@ enum CompositionError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .noVideoTrack:
-            return "This Live Photo's video has no video track, so it can't be edited."
+            return String(localized: "This clip has no video track.")
         case .buildFailed(let reason):
-            return "Couldn't prepare the preview: \(reason)"
+            return String(localized: "Couldn't prepare the preview. \(reason)")
         }
     }
 }
@@ -107,7 +107,7 @@ final class CompositionBuilder: Sendable {
 
         let totalSeconds = assetDuration.seconds
         guard totalSeconds > 0 else {
-            throw CompositionError.buildFailed("The source video is empty.")
+            throw CompositionError.buildFailed(String(localized: "The source video is empty."))
         }
 
         // Clamp the trim range against the actual asset duration.
@@ -120,7 +120,7 @@ final class CompositionBuilder: Sendable {
             withMediaType: .video,
             preferredTrackID: kCMPersistentTrackID_Invalid
         ) else {
-            throw CompositionError.buildFailed("Couldn't create a video track.")
+            throw CompositionError.buildFailed(String(localized: "Couldn't create a video track."))
         }
         do {
             try compositionVideoTrack.insertTimeRange(timeRange, of: sourceVideoTrack, at: .zero)
@@ -131,18 +131,23 @@ final class CompositionBuilder: Sendable {
 
         var originalAudioTrackID: CMPersistentTrackID?
         if let sourceAudioTrack = audioTracks.first {
-            guard let compositionAudioTrack = composition.addMutableTrack(
-                withMediaType: .audio,
-                preferredTrackID: kCMPersistentTrackID_Invalid
-            ) else {
-                throw CompositionError.buildFailed("Couldn't create an audio track.")
+            let soundRange = try await sourceAudioTrack.load(.timeRange)
+            let overlap = CMTimeRangeGetIntersection(timeRange, otherRange: soundRange)
+            if !overlap.isEmpty {
+                guard let track = composition.addMutableTrack(withMediaType: .audio,
+                                                              preferredTrackID: kCMPersistentTrackID_Invalid) else {
+                    throw CompositionError.buildFailed(String(localized: "Couldn't create an audio track."))
+                }
+                try track.insertTimeRange(overlap, of: sourceAudioTrack, at: overlap.start - timeRange.start)
+                originalAudioTrackID = track.trackID
             }
-            do {
-                try compositionAudioTrack.insertTimeRange(timeRange, of: sourceAudioTrack, at: .zero)
-            } catch {
-                throw CompositionError.buildFailed(error.localizedDescription)
-            }
-            originalAudioTrackID = compositionAudioTrack.trackID
+        }
+
+        // Retiming precedes music so that voiceovers and fades stay in output seconds.
+        let duration = CMTime(seconds: timeRange.duration.seconds / editState.speed, preferredTimescale: 600)
+        if editState.speed != 1 {
+            composition.scaleTimeRange(CMTimeRange(start: .zero, duration: timeRange.duration),
+                                       toDuration: duration)
         }
 
         var soundtrackTrackID: CMPersistentTrackID?
@@ -151,21 +156,23 @@ final class CompositionBuilder: Sendable {
             (soundtrackTrackID, soundtrackRange) = try await insertSoundtrack(
                 soundtrack,
                 into: composition,
-                timelineDuration: timeRange.duration
+                timelineDuration: duration
             )
         }
 
         // Per-frame Core Image styling. The handler runs on the video render
         // queue; VisualStateBox and FilterEngine are both thread-safe.
+        let framing = editState.framing
+        let natural = try await sourceVideoTrack.load(.naturalSize)
+        let oriented = CGRect(origin: .zero, size: natural).applying(preferredTransform).size
         let videoComposition: AVMutableVideoComposition
         do {
             videoComposition = try await AVMutableVideoComposition.videoComposition(
                 with: composition,
                 applyingCIFiltersWithHandler: { request in
                     let state = visualBox.value
-                    let styled = FilterEngine.shared
-                        .apply(state, to: request.sourceImage)
-                        .cropped(to: request.sourceImage.extent)
+                    let cropped = FilterEngine.shared.frame(request.sourceImage, using: framing)
+                    let styled = FilterEngine.shared.apply(state, to: cropped)
                     request.finish(with: styled, context: FilterEngine.shared.ciContext)
                 }
             )
@@ -173,11 +180,14 @@ final class CompositionBuilder: Sendable {
             throw CompositionError.buildFailed(error.localizedDescription)
         }
 
+        videoComposition.renderSize = framing.crop(in: oriented).size
+        videoComposition.sourceTrackIDForFrameTiming = kCMPersistentTrackID_Invalid
+        videoComposition.frameDuration = CMTime(value: 1, timescale: 30)
         var bundle = CompositionBundle(
             composition: composition,
             videoComposition: videoComposition,
             audioMix: nil,
-            duration: timeRange.duration,
+            duration: duration,
             originalAudioTrackID: originalAudioTrackID,
             soundtrackTrackID: soundtrackTrackID,
             soundtrackRange: soundtrackRange
@@ -288,7 +298,7 @@ final class CompositionBuilder: Sendable {
             withMediaType: .audio,
             preferredTrackID: kCMPersistentTrackID_Invalid
         ) else {
-            throw CompositionError.buildFailed("Couldn't create a soundtrack track.")
+            throw CompositionError.buildFailed(String(localized: "Couldn't create a soundtrack track."))
         }
 
         let sourceRange = CMTimeRange(

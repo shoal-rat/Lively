@@ -28,9 +28,9 @@ enum AssemblerError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .photoWriteFailed:
-            return "Couldn't prepare the Live Photo still image."
+            return String(localized: "Couldn't prepare the Live Photo still image.")
         case .videoWriteFailed(let reason):
-            return "Couldn't prepare the Live Photo video. \(reason)"
+            return String(localized: "Couldn't prepare the Live Photo video. \(reason)")
         }
     }
 }
@@ -44,22 +44,8 @@ final class LivePhotoAssembler: Sendable {
 
     // MARK: - Pairing
 
-    /// Produces a still/video pair sharing a fresh UUID content identifier.
-    ///
-    /// - Parameters:
-    ///   - photoURL: The (already filtered) still to tag.
-    ///   - metadataSourceURL: Optional original still whose image properties
-    ///     (EXIF, TIFF, GPS…) should be carried over onto the output still.
-    ///     When `nil`, the properties of `photoURL` itself are used.
-    ///   - videoURL: The (already processed) movie to remux with pairing
-    ///     metadata.
-    ///   - directory: Destination directory for both outputs.
-    /// - Returns: URLs of the paired still and movie, plus the identifier
-    ///   they share. Outputs are named `LivelyPair-<identifier>.<heic|jpg>`
-    ///   and `LivelyPair-<identifier>.mov`.
-    func makePair(photoURL: URL,
-                  metadataSourceURL: URL?,
-                  videoURL: URL,
+    /// The caller supplies the timestamp of the actual rendered key frame.
+    func makePair(photoURL: URL, videoURL: URL, marker: CMTime,
                   in directory: URL) async throws -> (photoURL: URL, videoURL: URL, identifier: String) {
         let identifier = UUID().uuidString
 
@@ -67,14 +53,14 @@ final class LivePhotoAssembler: Sendable {
         let pairedPhotoURL = directory.appendingPathComponent("LivelyPair-\(identifier).\(stillExtension)")
         let pairedVideoURL = directory.appendingPathComponent("LivelyPair-\(identifier).mov")
 
-        try writeStill(from: photoURL,
-                       metadataSourceURL: metadataSourceURL,
-                       identifier: identifier,
-                       to: pairedPhotoURL)
-        try await writeVideo(from: videoURL,
-                             identifier: identifier,
-                             to: pairedVideoURL)
-
+        do {
+            try writeStill(from: photoURL, identifier: identifier, to: pairedPhotoURL)
+            try await writeVideo(from: videoURL, marker: marker, identifier: identifier, to: pairedVideoURL)
+        } catch {
+            try? FileManager.default.removeItem(at: pairedPhotoURL)
+            try? FileManager.default.removeItem(at: pairedVideoURL)
+            throw error
+        }
         return (pairedPhotoURL, pairedVideoURL, identifier)
     }
 
@@ -84,7 +70,6 @@ final class LivePhotoAssembler: Sendable {
     /// MakerApple dictionary under key "17" — the marker Photos uses to match
     /// a still with its paired video.
     private func writeStill(from photoURL: URL,
-                            metadataSourceURL: URL?,
                             identifier: String,
                             to outputURL: URL) throws {
         guard let source = CGImageSourceCreateWithURL(photoURL as CFURL, nil),
@@ -93,20 +78,13 @@ final class LivePhotoAssembler: Sendable {
             throw AssemblerError.photoWriteFailed
         }
 
-        // Prefer the original photo's properties (EXIF, orientation, GPS…)
-        // when a metadata source is supplied; fall back to the still's own.
         var properties: [CFString: Any] = [:]
-        if let metadataSourceURL,
-           let metadataSource = CGImageSourceCreateWithURL(metadataSourceURL as CFURL, nil),
-           CGImageSourceGetCount(metadataSource) > 0,
-           let carried = CGImageSourceCopyPropertiesAtIndex(metadataSource, 0, nil) as? [CFString: Any] {
-            properties = carried
-        } else if let own = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
+        // Use the rendered still's orientation and dimensions. Never put source location
+        // or an obsolete content identifier back into an edited frame.
+        if let own = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
             properties = own
         }
-
-        // Merge the pairing identifier into MakerApple (preserving any
-        // existing MakerApple entries).
+        properties.removeValue(forKey: kCGImagePropertyGPSDictionary)
         var makerApple = properties[kCGImagePropertyMakerAppleDictionary] as? [String: Any] ?? [:]
         makerApple["17"] = identifier
         properties[kCGImagePropertyMakerAppleDictionary] = makerApple
@@ -126,7 +104,7 @@ final class LivePhotoAssembler: Sendable {
     /// Remuxes the movie with (a) an asset-level content-identifier metadata
     /// item and (b) a timed metadata track carrying the still-image-time
     /// marker. Video and audio samples are copied through without re-encoding.
-    private func writeVideo(from videoURL: URL,
+    private func writeVideo(from videoURL: URL, marker: CMTime,
                             identifier: String,
                             to outputURL: URL) async throws {
         let asset = AVURLAsset(url: videoURL)
@@ -139,10 +117,10 @@ final class LivePhotoAssembler: Sendable {
             videoTracks = try await asset.loadTracks(withMediaType: .video)
             audioTracks = try await asset.loadTracks(withMediaType: .audio)
         } catch {
-            throw AssemblerError.videoWriteFailed("The processed movie couldn't be read.")
+            throw AssemblerError.videoWriteFailed(String(localized: "The processed movie couldn't be read."))
         }
         guard let videoTrack = videoTracks.first else {
-            throw AssemblerError.videoWriteFailed("The processed movie has no video track.")
+            throw AssemblerError.videoWriteFailed(String(localized: "The processed movie has no video track."))
         }
 
         try? FileManager.default.removeItem(at: outputURL)
@@ -163,7 +141,7 @@ final class LivePhotoAssembler: Sendable {
         let videoOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: nil)
         videoOutput.alwaysCopiesSampleData = false
         guard reader.canAdd(videoOutput) else {
-            throw AssemblerError.videoWriteFailed("The video track can't be read for copying.")
+            throw AssemblerError.videoWriteFailed(String(localized: "The video track can't be read for copying."))
         }
         reader.add(videoOutput)
 
@@ -176,7 +154,7 @@ final class LivePhotoAssembler: Sendable {
             videoInput.transform = transform
         }
         guard writer.canAdd(videoInput) else {
-            throw AssemblerError.videoWriteFailed("The video track can't be written.")
+            throw AssemblerError.videoWriteFailed(String(localized: "The video track can't be written."))
         }
         writer.add(videoInput)
 
@@ -190,103 +168,92 @@ final class LivePhotoAssembler: Sendable {
                                                outputSettings: nil,
                                                sourceFormatHint: audioFormatHint ?? nil)
             audioInput.expectsMediaDataInRealTime = false
-            if reader.canAdd(audioOutput), writer.canAdd(audioInput) {
-                reader.add(audioOutput)
-                writer.add(audioInput)
-                audioPair = (audioOutput, audioInput)
+            guard reader.canAdd(audioOutput), writer.canAdd(audioInput) else {
+                throw AssemblerError.videoWriteFailed(String(localized: "The edited audio could not be copied."))
             }
+            reader.add(audioOutput)
+            writer.add(audioInput)
+            audioPair = (audioOutput, audioInput)
         }
 
         // Timed still-image-time metadata track.
         let adaptor = try Self.makeStillImageTimeAdaptor()
         guard writer.canAdd(adaptor.assetWriterInput) else {
-            throw AssemblerError.videoWriteFailed("The pairing metadata track can't be written.")
+            throw AssemblerError.videoWriteFailed(String(localized: "The pairing metadata track can't be written."))
         }
         writer.add(adaptor.assetWriterInput)
 
         // Start the transfer.
         guard reader.startReading() else {
-            throw AssemblerError.videoWriteFailed(reader.error?.localizedDescription ?? "Reading failed to start.")
+            throw AssemblerError.videoWriteFailed(reader.error?.localizedDescription ?? String(localized: "Reading failed to start."))
         }
         guard writer.startWriting() else {
             reader.cancelReading()
-            throw AssemblerError.videoWriteFailed(writer.error?.localizedDescription ?? "Writing failed to start.")
+            throw AssemblerError.videoWriteFailed(writer.error?.localizedDescription ?? String(localized: "Writing failed to start."))
         }
         writer.startSession(atSourceTime: .zero)
 
-        // One still-image-time sample at the midpoint of the clip tells
-        // Photos which video frame corresponds to the still.
-        let midpoint = CMTimeMinimum(CMTimeMultiplyByRatio(duration, multiplier: 1, divisor: 2), duration)
-        let stillTimeRange = CMTimeRange(start: midpoint, duration: CMTime(value: 1, timescale: 30))
+        let frame = CMTime(value: 1, timescale: 30)
+        let at = CMTimeMaximum(.zero, CMTimeMinimum(marker, duration - CMTime(value: 1, timescale: 600)))
+        let stillTimeRange = CMTimeRange(start: at, duration: CMTimeMinimum(frame, duration - at))
         let group = AVTimedMetadataGroup(items: [Self.stillImageTimeItem()], timeRange: stillTimeRange)
         guard adaptor.append(group) else {
             reader.cancelReading()
             writer.cancelWriting()
-            throw AssemblerError.videoWriteFailed(writer.error?.localizedDescription ?? "The pairing marker couldn't be written.")
+            throw AssemblerError.videoWriteFailed(writer.error?.localizedDescription ?? String(localized: "The pairing marker couldn't be written."))
         }
         adaptor.assetWriterInput.markAsFinished()
 
         // Copy media samples; both tracks drain concurrently so the reader
         // never has to buffer one whole track while the other is consumed.
-        await withTaskGroup(of: Void.self) { taskGroup in
-            taskGroup.addTask {
-                await self.copySamples(from: videoOutput,
-                                       to: videoInput,
-                                       queueLabel: "com.lively.assembler.video")
-            }
-            if let audioPair {
-                taskGroup.addTask {
-                    await self.copySamples(from: audioPair.output,
-                                           to: audioPair.input,
-                                           queueLabel: "com.lively.assembler.audio")
+        // Drain both streams fairly. A failed append must not leave the other
+        // stream waiting forever for a readiness callback that will never fire.
+        var streams = [(output: videoOutput, input: videoInput)]
+        if let audioPair { streams.append(audioPair) }
+        do {
+            var lastWrite = ContinuousClock.now
+            while !streams.isEmpty {
+                try Task.checkCancellation()
+                guard writer.status == .writing, reader.status != .failed else {
+                    throw AssemblerError.videoWriteFailed(writer.error?.localizedDescription
+                                                         ?? reader.error?.localizedDescription ?? String(localized: "Copy interrupted."))
                 }
+                var progressed = false
+                for index in streams.indices.reversed() {
+                    let stream = streams[index]
+                    guard stream.input.isReadyForMoreMediaData else { continue }
+                    progressed = true
+                    if let sample = stream.output.copyNextSampleBuffer() {
+                        guard stream.input.append(sample) else {
+                            throw AssemblerError.videoWriteFailed(writer.error?.localizedDescription ?? String(localized: "Copy failed."))
+                        }
+                    } else {
+                        stream.input.markAsFinished()
+                        streams.remove(at: index)
+                    }
+                }
+                if progressed { lastWrite = .now }
+                else if ContinuousClock.now - lastWrite > .seconds(15) {
+                    throw AssemblerError.videoWriteFailed(String(localized: "Movie writer stopped responding."))
+                } else { try await Task.sleep(for: .milliseconds(3)) }
             }
+        } catch {
+            reader.cancelReading()
+            writer.cancelWriting()
+            throw error
         }
-
         if reader.status == .failed {
             writer.cancelWriting()
-            throw AssemblerError.videoWriteFailed(reader.error?.localizedDescription ?? "Reading the movie failed.")
+            throw AssemblerError.videoWriteFailed(reader.error?.localizedDescription ?? String(localized: "Reading the movie failed."))
         }
 
         await writer.finishWriting()
         guard writer.status == .completed else {
-            throw AssemblerError.videoWriteFailed(writer.error?.localizedDescription ?? "Finishing the movie failed.")
+            throw AssemblerError.videoWriteFailed(writer.error?.localizedDescription ?? String(localized: "Finishing the movie failed."))
         }
     }
 
     // MARK: - Sample copying
-
-    /// Pulls sample buffers from `output` and appends them to `input` on a
-    /// dedicated serial queue, resuming the continuation exactly once when
-    /// the track is exhausted or an append fails (the writer records the
-    /// failure; callers inspect `writer.status` afterwards).
-    private func copySamples(from output: AVAssetReaderOutput,
-                             to input: AVAssetWriterInput,
-                             queueLabel: String) async {
-        let queue = DispatchQueue(label: queueLabel)
-        var finished = false
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            input.requestMediaDataWhenReady(on: queue) {
-                guard !finished else { return }
-                while input.isReadyForMoreMediaData {
-                    guard let sample = output.copyNextSampleBuffer() else {
-                        finished = true
-                        input.markAsFinished()
-                        continuation.resume()
-                        return
-                    }
-                    guard input.append(sample) else {
-                        finished = true
-                        input.markAsFinished()
-                        continuation.resume()
-                        return
-                    }
-                }
-            }
-        }
-    }
-
-    // MARK: - Metadata items
 
     /// The asset-level identifier item that names this Live Photo pair.
     private static func contentIdentifierItem(_ identifier: String) -> AVMetadataItem {
@@ -305,8 +272,8 @@ final class LivePhotoAssembler: Sendable {
         item.keySpace = .quickTimeMetadata
         item.key = "com.apple.quicktime.still-image-time" as NSString
         item.identifier = AVMetadataIdentifier("mdta/com.apple.quicktime.still-image-time")
-        item.dataType = "com.apple.metadata.datatype.int8"
-        item.value = NSNumber(value: Int8(0))
+        item.dataType = kCMMetadataBaseDataType_SInt8 as String
+        item.value = NSNumber(value: Int8(-1))
         return item
     }
 
@@ -317,7 +284,7 @@ final class LivePhotoAssembler: Sendable {
             kCMMetadataFormatDescriptionMetadataSpecificationKey_Identifier:
                 "mdta/com.apple.quicktime.still-image-time",
             kCMMetadataFormatDescriptionMetadataSpecificationKey_DataType:
-                "com.apple.metadata.datatype.int8"
+                kCMMetadataBaseDataType_SInt8
         ]
         var formatDescription: CMMetadataFormatDescription?
         let status = CMMetadataFormatDescriptionCreateWithMetadataSpecifications(
@@ -327,7 +294,7 @@ final class LivePhotoAssembler: Sendable {
             formatDescriptionOut: &formatDescription
         )
         guard status == noErr, let formatDescription else {
-            throw AssemblerError.videoWriteFailed("The pairing metadata format couldn't be created.")
+            throw AssemblerError.videoWriteFailed(String(localized: "The pairing metadata format couldn't be created."))
         }
         let input = AVAssetWriterInput(mediaType: .metadata,
                                        outputSettings: nil,

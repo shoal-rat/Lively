@@ -24,6 +24,8 @@ struct LivelyApp: App {
 
 /// Switches between the landing screen and the editor with a flat cross-fade.
 struct RootView: View {
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(EditorViewModel.self) private var model
 
     var body: some View {
@@ -37,6 +39,12 @@ struct RootView: View {
                     .transition(.opacity)
             }
         }
-        .animation(.easeInOut(duration: 0.25), value: model.hasSource)
+        .animation(reducedMotion ? nil : .easeInOut(duration: 0.25), value: model.hasSource)
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background {
+                model.pause()
+                if model.recorder.isRecording { Task { await model.stopVoiceover() } }
+            }
+        }
     }
 }

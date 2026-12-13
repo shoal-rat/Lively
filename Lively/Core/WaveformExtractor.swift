@@ -21,7 +21,7 @@ enum WaveformError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .unreadableAudio:
-            return "This audio file could not be read. Try a different file."
+            return String(localized: "This audio file could not be read. Try a different file.")
         }
     }
 }

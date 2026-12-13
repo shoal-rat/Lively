@@ -21,19 +21,27 @@ struct FiltersPanelView: View {
     var body: some View {
         @Bindable var model = model
         PanelContainer {
-            VStack(alignment: .leading, spacing: FlatTheme.spacing) {
-                filterStrip
+            ScrollView {
+                VStack(alignment: .leading, spacing: FlatTheme.spacing) {
+                    HStack {
+                        SectionHeader("Looks")
+                        Spacer()
+                        Text(LocalizedStringKey(model.editState.filter.displayName)).font(FlatTheme.labelFont())
+                    }
+                    filterStrip
 
-                if model.editState.filter != .original {
-                    FlatSlider(
-                        label: "Intensity",
-                        value: $model.editState.filterIntensity,
-                        range: 0...1,
-                        defaultValue: 1
-                    )
+                    if model.editState.filter != .original {
+                        FlatSlider(
+                            label: "Intensity",
+                            value: $model.editState.filterIntensity,
+                            range: 0...1,
+                            defaultValue: 1
+                        )
+                    } else {
+                        Text("Choose a look to adjust its intensity.")
+                            .font(FlatTheme.labelFont()).foregroundStyle(FlatTheme.inkSecondary)
+                    }
                 }
-
-                Spacer(minLength: 0)
             }
         }
     }
@@ -80,14 +88,15 @@ private struct FilterChip: View {
         Button(action: action) {
             VStack(spacing: FlatTheme.spacingTight) {
                 thumbnailView
-                Text(preset.displayName)
+                Text(LocalizedStringKey(preset.displayName))
                     .font(FlatTheme.captionFont())
                     .foregroundStyle(isSelected ? FlatTheme.accent : FlatTheme.inkSecondary)
                     .lineLimit(1)
             }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(preset.displayName) filter. \(preset.summary)")
+        .accessibilityLabel(Text(LocalizedStringKey(preset.displayName)))
+        .accessibilityHint(Text(LocalizedStringKey(preset.summary)))
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }
 

@@ -1,118 +1,48 @@
-<div align="center">
+**English** · [简体中文](README.zh-CN.md)
 
-<img src="Lively/Assets.xcassets/AppIcon.appiconset/AppIcon.png" width="120" alt="Lively app icon">
+# Lively for iPhone
 
-# Lively
+Turn a video into a Live Photo or edit an existing one. Choose a cover, frame the shot, and preview the paired motion before saving a new copy to Photos.
 
-**A flat-design Live Photo editor for iPhone — filters, soundtracks, trims, and true Live Photo export.**
+**iOS 17+** · SwiftUI · English and Simplified Chinese · No third-party dependencies
 
-<p>
-  <img src="https://img.shields.io/badge/iOS-17%2B-3D7DFF" alt="iOS 17+">
-  <img src="https://img.shields.io/badge/Swift-5-FFB84C" alt="Swift 5">
-  <img src="https://img.shields.io/badge/UI-SwiftUI-3D7DFF" alt="SwiftUI">
-  <img src="https://img.shields.io/badge/License-MIT-2ECC9B" alt="MIT License">
-  <img src="https://img.shields.io/badge/PRs-welcome-FF6B6B" alt="PRs welcome">
+<p align="center">
+  <img src="docs/screenshots/en-home.png" width="31%" alt="Open a video, a Live Photo, or the Sundown sample">
+  <img src="docs/screenshots/en-editor.png" width="31%" alt="Trim the filmstrip and choose the key photo">
+  <img src="docs/screenshots/en-looks.png" width="31%" alt="Adjust the Coastal look in dark mode">
 </p>
 
-</div>
+*SwiftUI layout previews with the built-in Sundown sample. Scroll areas, menus and sliders are represented for offscreen rendering. [See the export panel](docs/screenshots/en-export.png).*
 
-> **🌐 Try it in your browser:** a live web edition of the editor — same filters, soundtrack lane, and trims on a sample clip or your own video — runs at **[weikezhang.cn/lively](https://weikezhang.cn/lively/)**. No install, nothing uploaded.
+This repository contains the native iPhone app. The [web editor](https://weikezhang.cn/lively/) has its own [source in the website repository](https://github.com/shoal-rat/shoal-rat.github.io/tree/main/lively).
 
-Lively opens the Live Photos already in your library — or turns any video into one — and gives them a real editor: twelve filter looks with intensity blending, eight fine adjustments, a soundtrack lane with waveform trimming and voiceover recording, and a filmstrip trim. Every edit previews live, per frame, while the video plays. When you're done, Lively writes a **genuine Live Photo** back to your library — a properly paired still and video that presses-and-holds like any other — or renders a shareable MP4. Built entirely with SwiftUI and the Observation framework, zero third-party dependencies.
+## Make a Live Photo
 
-<table>
-  <tr>
-    <td><img src="docs/screenshots/home.svg" alt="Home screen" width="260"></td>
-    <td><img src="docs/screenshots/editor-filters.svg" alt="Editor with filters panel" width="260"></td>
-    <td><img src="docs/screenshots/editor-audio.svg" alt="Editor with audio panel" width="260"></td>
-  </tr>
-</table>
+1. Tap **Open video** or **Try sample**. The first three seconds are selected initially. Tap outside the highlighted strip to move the selection elsewhere in a longer video.
+2. Drag the handles to trim. Scrub the player and tap the photo button to set the cover, then use the frame buttons to fine-tune it. Tap the diamond to return to the cover.
+3. Scroll the **Clip** panel to change speed from 0.5× to 2×. Choose a crop, reposition it, or flip the picture. Hold the comparison button for the original color.
+4. Tap **Preview Live** and press and hold the image. Choose **Export → Live Photo → Save Live Photo** to add it to Photos.
 
-*Flat-design mockups of the shipping UI.*
+The editor also includes 12 looks including Original, eight adjustments, original sound controls, music or a recorded voiceover, waveform trimming, fades and undo/redo. **More → Restore cover** recovers the initial key photo, including the camera still when available.
 
-## Features
+## Export choices
 
-### Filters & Adjustments
-- **12 filter presets** — Original, Vivid, Golden, Coastal, Fade, Matte, Dusk, Pop, Sepia, Chrome, Mono, Noir — with per-preset thumbnails rendered from your photo.
-- **Intensity blending** — dial any filter from 0 to 100% over the untouched frame.
-- **8 fine adjustments** — exposure, brightness, contrast, saturation, vibrance, warmth, vignette, and sharpness, layered on top of the selected filter.
-- **Instant preview** — a per-frame Core Image video composition reads the current edit through a thread-safe `VisualStateBox`, so dragging a slider restyles the *playing* video immediately. No player rebuilds, no stutter.
+| Format | Result |
+| --- | --- |
+| Live Photo | A paired still and MOV, up to 3 seconds around the cover, saved to Photos |
+| Video | An MP4 of the full edited selection, including the audio mix |
+| GIF | A silent loop using up to 6 seconds of footage, with optional bounce |
+| Key photo | An edited JPEG of the cover |
+| Motion Photo | A JPEG with an embedded MP4 of up to 6 seconds for compatible Android viewers |
 
-### Soundtrack
-- **Import music** from any audio file, or **record a voiceover** in place.
-- **Waveform trim** — pick the exact slice of the track with a visual waveform.
-- **Timeline offset** — delay where the clip starts against the video.
-- **Volume, fade in, fade out** for the soundtrack, plus a **mix/mute control for the original audio** that remembers your level when you unmute.
-- Volume and fade tweaks swap in a new audio mix on the running player — no rebuild.
+Limits apply after speed changes. The export panel shows the actual range. **Open from Files** accepts videos and supported Motion Photo JPEGs with the original MP4 attached. Send Motion Photos as files to avoid losing the video to image compression. Playback support varies by viewer.
 
-### Trim
-- **Filmstrip trimming** — drag in/out handles over evenly spaced frames of the clip.
-- Trims flow through one `EditState` document, so the preview and the export always agree.
+## Privacy and setup
 
-### Video → Live Photo
-- Convert **any video** into a Live Photo: pick a segment, choose the key frame that becomes the still, and the converted pair drops straight into the same editor.
+Editing happens on the device. The system picker supplies only your selection and may download it from iCloud. Lively asks for add-only Photos access when saving a Live Photo and microphone permission when recording. Closing the edit discards its temporary files and unsaved changes.
 
-### Export
-- **Save as a real Live Photo** — Lively renders the edited still and video, links them with a shared content identifier and a still-image-time metadata track (the same pairing Photos uses), and saves via **add-only** photo permission.
-- **Share as MP4** — a flat video with filters, trim, and the full audio mix baked in, handed to the system share sheet.
-- **Press-and-hold preview** — assemble a true `PHLivePhoto` in the editor and feel the result before saving.
-- Picking is **permissionless**: the system `PhotosPicker` runs out of process, so Lively never asks to read your library.
+Open `Lively.xcodeproj` in Xcode 16 or later. Select the Lively scheme and an iPhone running iOS 17 or later. Choose your signing team for a physical device. No package installation is required.
 
-## How it works
+Run `bash Tests/run.sh` on a Mac with Xcode and Mac Catalyst support to exercise the media pipeline with generated fixtures. The check uses neither the photo library nor the microphone. See the [architecture](docs/ARCHITECTURE.md), [device checklist](docs/DEVELOPMENT_NOTES.md) and [changelog](CHANGELOG.md).
 
-One value-typed `EditState` document drives everything. Views mutate it; the model routes each change down the cheapest path (visual → shared state box, mix → new audio mix, structural → debounced rebuild); and the exporter consumes the same document, so what you preview is what you save.
-
-```mermaid
-flowchart LR
-    pick["Pick a Live Photo<br/>(or convert a video)"] --> extract["Extract pair<br/>still + paired video"]
-    extract --> state["EditState<br/>filters · adjustments · audio · trim"]
-    state --> preview["Real-time preview<br/>per-frame Core Image<br/>via VisualStateBox"]
-    state --> render["Export render<br/>edits baked in"]
-    render --> assemble["LivePhotoAssembler<br/>content identifier +<br/>still-image-time metadata"]
-    assemble --> photos["Photos library<br/>(add-only permission)"]
-    render --> share["Shareable MP4"]
-```
-
-For the full story — the change-routing rules, the composition pipeline, and how the assembler pairs the files — see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-
-## Getting Started
-
-**Requirements:** Xcode 16+, an iPhone running iOS 17 or later.
-
-```bash
-git clone https://github.com/shoal-rat/Lively.git
-cd Lively
-open Lively.xcodeproj
-```
-
-1. In Xcode, select the **Lively** target → *Signing & Capabilities* → choose your signing team.
-2. Select your iPhone as the run destination and press **Run**.
-
-> [!NOTE]
-> Run on a real device for the full experience. The iOS Simulator's photo library contains no Live Photos by default, so the picker will come up empty there — video conversion still works, but the app is built for hardware.
-
-## Project Structure
-
-```
-Lively/
-├── Models/       # Value types: EditState, FilterPreset, VisualState
-├── Theme/        # FlatTheme design tokens + shared flat components
-├── Core/         # Engines: Live Photo loader, filter engine, composition
-│                 # builder, assembler, exporter, video converter,
-│                 # audio recorder, waveform extractor
-├── ViewModels/   # EditorViewModel — the single observable session model
-└── Views/        # HomeView, EditorView, tool panels, reusable components
-```
-
-Deeper reading:
-
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — the preview pipeline, edit-state routing, and export path in detail.
-- [docs/DEVELOPMENT_NOTES.md](docs/DEVELOPMENT_NOTES.md) — practical notes, gotchas, and decisions made along the way.
-
-## Contributing
-
-Issues and pull requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for how to get set up and what makes a good change.
-
-## License
-
-Lively is available under the [MIT License](LICENSE).
+[Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)

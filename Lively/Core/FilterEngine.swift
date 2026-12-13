@@ -23,7 +23,7 @@ enum FilterEngineError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .unreadableSource(let url):
-            return "Couldn't read the photo \"\(url.lastPathComponent)\" for rendering."
+            return String(localized: "Could not open \(url.lastPathComponent) for rendering.")
         }
     }
 }
@@ -165,16 +165,21 @@ final class FilterEngine: @unchecked Sendable {
 
     // MARK: - Filtered still export
 
-    /// Loads the full-resolution still (orientation left in metadata, so the
-    /// written file keeps the original EXIF orientation semantics), applies
-    /// `visual`, and writes the result to `outputURL` — HEIC when the output
-    /// path extension is "heic", JPEG otherwise. Uses the source color space
-    /// when available, falling back to sRGB.
-    func renderFilteredStill(photoURL: URL, visual: VisualState, to outputURL: URL) throws {
-        guard let image = CIImage(contentsOf: photoURL) else {
+    /// Translate the crop back to the origin. Position is top-to-bottom for vertical crops.
+    func frame(_ image: CIImage, using framing: Framing) -> CIImage {
+        let rect = framing.crop(in: image.extent.size)
+            .offsetBy(dx: image.extent.minX, dy: image.extent.minY)
+        let cropped = image.cropped(to: rect).transformed(by: .init(translationX: -rect.minX, y: -rect.minY))
+        guard framing.mirrored else { return cropped }
+        return cropped.transformed(by: CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: rect.width, ty: 0))
+    }
+
+    /// Bake orientation into the output so the paired camera still is never rotated twice.
+    func renderFilteredStill(photoURL: URL, visual: VisualState, framing: Framing, to outputURL: URL) throws {
+        guard let image = CIImage(contentsOf: photoURL, options: [.applyOrientationProperty: true]) else {
             throw FilterEngineError.unreadableSource(photoURL)
         }
-        let output = apply(visual, to: image)
+        let output = apply(visual, to: frame(image, using: framing)).settingProperties([:])
 
         let colorSpace = image.colorSpace
             ?? CGColorSpace(name: CGColorSpace.sRGB)

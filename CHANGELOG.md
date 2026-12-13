@@ -7,7 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Rebuilt the iPhone editor for the 2.0 development cycle. A single timeline now opens the whole source and keeps the selected key across edits.
+- The paired movie carries the actual rendered key time. Native Live Photos retain the original camera still until the cover changes or falls outside the trim.
+- Updated the home screen, clip inspector, dark appearance, export panel and English and Simplified Chinese guidance.
+
 ### Added
+
+- Editable Sundown sample, file import, frame stepping, clip lengths, speed controls, crop positioning, mirroring, color comparison, undo and redo.
+- Key photo JPEG, looping and bouncing GIFs and compatible Android Motion Photo JPEG import and export alongside Live Photo and MP4.
+- Cancellable rendering, preview reuse and standalone integration tests for generated media and PhotoKit round trips.
 - Web demo: a browser edition of the editor now lives at
   [weikezhang.cn/lively](https://weikezhang.cn/lively/) (source in the
   [shoal-rat.github.io](https://github.com/shoal-rat/shoal-rat.github.io)

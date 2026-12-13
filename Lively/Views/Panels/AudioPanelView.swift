@@ -17,6 +17,7 @@ import UniformTypeIdentifiers
 struct AudioPanelView: View {
 
     @Environment(EditorViewModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var dynamicType
 
     /// Presents the system audio file importer.
     @State private var isImportingMusic = false
@@ -64,7 +65,7 @@ struct AudioPanelView: View {
                 .opacity(model.editState.audio.isOriginalMuted ? 0.4 : 1)
             }
         } else {
-            Text("This Live Photo has no audio")
+            Text("This clip is silent")
                 .font(FlatTheme.labelFont())
                 .foregroundStyle(FlatTheme.inkSecondary)
         }
@@ -85,7 +86,8 @@ struct AudioPanelView: View {
     @ViewBuilder
     private var soundtrackSection: some View {
         SectionHeader("Soundtrack")
-        if let track = model.editState.audio.soundtrack {
+        if model.isPreparingAudio { ProgressView() }
+        else if let track = model.editState.audio.soundtrack {
             soundtrackEditor(for: track)
         } else if model.recorder.isRecording {
             recordingRow
@@ -96,12 +98,14 @@ struct AudioPanelView: View {
 
     /// Empty state: import a music file or record a voiceover.
     private var emptySoundtrackButtons: some View {
-        HStack(spacing: FlatTheme.spacing) {
+        let layout = dynamicType.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: FlatTheme.spacingTight))
+            : AnyLayout(HStackLayout(spacing: FlatTheme.spacing))
+        return layout {
             Button {
                 isImportingMusic = true
             } label: {
                 Label("Add Music", systemImage: "music.note")
-                    .lineLimit(1)
+                    .lineLimit(2).minimumScaleFactor(0.8)
             }
             .buttonStyle(FlatSecondaryButtonStyle())
 
@@ -109,7 +113,7 @@ struct AudioPanelView: View {
                 Task { await model.startVoiceover() }
             } label: {
                 Label("Record Voiceover", systemImage: "mic.fill")
-                    .lineLimit(1)
+                    .lineLimit(2).minimumScaleFactor(0.8)
             }
             .buttonStyle(FlatSecondaryButtonStyle())
         }
@@ -208,7 +212,7 @@ struct AudioPanelView: View {
         FlatSlider(
             label: "Starts at",
             value: soundtrackBinding(\.startOffset),
-            range: 0...max(0.1, (model.editState.trim?.duration ?? model.videoDuration) - 0.1),
+            range: 0...max(0.1, model.editState.playbackDuration - 0.1),
             defaultValue: 0,
             format: { $0.livelyTimecode }
         )
@@ -246,7 +250,8 @@ struct AudioPanelView: View {
             RangeSlider(
                 lowerValue: soundtrackBinding(\.trimStart),
                 upperValue: soundtrackBinding(\.trimEnd),
-                bounds: 0...max(track.duration, 0.1)
+                bounds: 0...max(track.duration, 0.1),
+                onEditingChanged: model.group
             )
         }
         .frame(height: 56)
