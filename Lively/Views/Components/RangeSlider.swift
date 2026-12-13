@@ -125,7 +125,7 @@ struct RangeSlider: View {
             .position(x: x, y: height / 2)
             .gesture(dragGesture(for: kind, trackWidth: trackWidth))
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(kind == .lower ? "Range start" : "Range end")
+            .accessibilityLabel(kind == .lower ? Text("Range start") : Text("Range end"))
             .accessibilityValue(accessibilityValue(for: kind))
             .accessibilityAdjustableAction { direction in
                 adjust(kind, direction: direction)
@@ -135,7 +135,7 @@ struct RangeSlider: View {
     // MARK: - Gesture
 
     private func dragGesture(for kind: ActiveHandle, trackWidth: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 0)
+        DragGesture(minimumDistance: 0, coordinateSpace: .global)
             .onChanged { gesture in
                 if activeHandle == nil {
                     activeHandle = kind

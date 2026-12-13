@@ -22,7 +22,7 @@ enum AudioRecorderError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .couldNotStart:
-            return "The voiceover recording could not be started. Please try again."
+            return String(localized: "The voiceover recording could not be started. Please try again.")
         }
     }
 }
@@ -53,7 +53,7 @@ final class AudioRecorder {
     /// Destination of the recording currently in flight.
     @ObservationIgnored private var fileURL: URL?
     /// NSObject bridge for AVAudioRecorderDelegate callbacks.
-    @ObservationIgnored private let delegateProxy = RecorderDelegateProxy()
+    @ObservationIgnored private var delegateProxy = RecorderDelegateProxy()
 
     init() {}
 
@@ -91,6 +91,8 @@ final class AudioRecorder {
             deactivateSession()
             throw error
         }
+        // A late callback from an interrupted recording must never finish the next take.
+        delegateProxy = RecorderDelegateProxy()
         newRecorder.delegate = delegateProxy
         newRecorder.isMeteringEnabled = true
 
@@ -123,12 +125,18 @@ final class AudioRecorder {
 
         var finishedCleanly = true
         if recorder.isRecording {
+            let watchdog = Task { [proxy = delegateProxy] in
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                proxy.finish(success: false)
+            }
+            defer { watchdog.cancel() }
             finishedCleanly = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
                 delegateProxy.installCompletion { success in
                     continuation.resume(returning: success)
                 }
                 recorder.stop()
             }
+            withExtendedLifetime(recorder) {}
         } else {
             // The recording already ended on its own (e.g. an encode error);
             // make sure the recorder is fully torn down anyway.
@@ -228,7 +236,7 @@ private final class RecorderDelegateProxy: NSObject, AVAudioRecorderDelegate, @u
         lock.unlock()
     }
 
-    private func finish(success: Bool) {
+    func finish(success: Bool) {
         lock.lock()
         let handler = completion
         completion = nil

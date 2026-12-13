@@ -1,266 +1,211 @@
-//
-//  LivePhotoExporter.swift
-//  Lively
-//
-//  The export pipeline: renders the edited composition to a processed video,
-//  bakes the visual edits into a matching still, stitches the two back into a
-//  recognized Live Photo pair, and hands the results to Photos or the share
-//  sheet. Orchestrates CompositionBuilder + FilterEngine + LivePhotoAssembler
-//  so preview and export share one code path.
-//
-
+// LivePhotoExporter.swift
+// Each request renders an immutable edit. Intermediates are confined to its own directory.
 import Foundation
 import AVFoundation
 import Photos
 import UIKit
+import ImageIO
+import UniformTypeIdentifiers
 
-// MARK: - ExportError
-
-/// Failures surfaced by the export pipeline, with user-facing descriptions.
 enum ExportError: LocalizedError {
-    /// Photo-library add permission was denied or restricted.
     case photoLibraryDenied
-    /// The AVFoundation export failed; the payload is a human-readable reason.
     case exportFailed(String)
-    /// The processed pair could not be assembled into a PHLivePhoto.
     case livePhotoAssemblyFailed
 
     var errorDescription: String? {
         switch self {
-        case .photoLibraryDenied:
-            return "Allow Lively to add to your photo library in Settings."
-        case .exportFailed(let reason):
-            return "The export didn't finish. \(reason)"
-        case .livePhotoAssemblyFailed:
-            return "The edited Live Photo couldn't be assembled. Please try again."
+        case .photoLibraryDenied: return String(localized: "Allow Lively to add photos in Settings, then try saving again.")
+        case .exportFailed(let reason): return reason
+        case .livePhotoAssemblyFailed: return String(localized: "Photos could not open this pair. Try another clip.")
         }
     }
 }
 
-// MARK: - LivePhotoExporter
+/// A preview can be saved using the exact same bytes.
+struct RenderedPair: Sendable {
+    let photoURL: URL
+    let videoURL: URL
+}
 
-/// Renders full-quality output from a `LivePhotoAssetPair` + `EditState`.
-///
-/// Two products are supported:
-/// - a processed still/video pair assembled as a true Live Photo
-///   (`renderProcessedPair` → `saveToPhotoLibrary` / `requestLivePhoto`)
-/// - a flat shareable video with everything baked in (`exportShareableVideo`)
-final class LivePhotoExporter {
+/// Separate the shared file from the paired resources that Photos expects.
+enum RenderedOutput: Sendable {
+    case pair(RenderedPair)
+    case file(URL)
+}
 
-    // MARK: Dependencies
+final class LivePhotoExporter: Sendable {
+    typealias Progress = @Sendable (Double) -> Void
 
-    private let builder = CompositionBuilder()
-    private let assembler = LivePhotoAssembler()
-
-    init() {}
-
-    // MARK: - Processed pair
-
-    /// Renders the fully processed still + video pair into `directory`.
-    ///
-    /// Progress spans: video export maps to 0...0.65, the filtered still
-    /// reports 0.8, and the assembled Live Photo pair reports 1.0.
-    ///
-    /// - Parameters:
-    ///   - pair: The extracted source still/video pair.
-    ///   - editState: The complete edit document to bake in.
-    ///   - directory: Working directory that receives all intermediate and
-    ///     final files.
-    ///   - progress: Optional overall-progress callback (0...1), invoked on
-    ///     arbitrary threads.
-    /// - Returns: File URLs of the assembled Live Photo still and video.
-    func renderProcessedPair(pair: LivePhotoAssetPair,
-                             editState: EditState,
-                             in directory: URL,
-                             progress: (@Sendable (Double) -> Void)?) async throws
-        -> (photoURL: URL, videoURL: URL) {
-
-        progress?(0)
-
-        // Snapshot the visual state so slider changes made while exporting
-        // cannot leak into the render.
-        let visual = VisualState(from: editState)
-        let snapshotBox = VisualStateBox(visual)
-
-        let bundle = try await builder.makeBundle(
-            pair: pair,
-            editState: editState,
-            visualBox: snapshotBox
-        )
-
-        // 1. Processed video (progress 0...0.65).
-        let processedMovURL = directory.appendingPathComponent(
-            "processed-\(UUID().uuidString).mov"
-        )
-        try await exportComposition(
-            bundle: bundle,
-            to: processedMovURL,
-            fileType: .mov,
-            progressSpan: 0...0.65,
-            progress: progress
-        )
-
-        // 2. Filtered still, matching the source container format (0.8).
-        let stillExtension = pair.photoURL.pathExtension.lowercased() == "heic" ? "heic" : "jpg"
-        let processedStillURL = directory.appendingPathComponent(
-            "processed-\(UUID().uuidString).\(stillExtension)"
-        )
-        try FilterEngine.shared.renderFilteredStill(
-            photoURL: pair.photoURL,
-            visual: visual,
-            to: processedStillURL
-        )
-        progress?(0.8)
-
-        // 3. Stitch into a recognized Live Photo pair (1.0).
-        let assembled = try await assembler.makePair(
-            photoURL: processedStillURL,
-            metadataSourceURL: pair.photoURL,
-            videoURL: processedMovURL,
-            in: directory
-        )
-        progress?(1.0)
-
-        return (photoURL: assembled.photoURL, videoURL: assembled.videoURL)
-    }
-
-    // MARK: - Live Photo assembly
-
-    /// Builds an in-memory `PHLivePhoto` from an assembled still/video pair,
-    /// for the press-and-hold preview.
-    ///
-    /// `PHLivePhoto.request` may call its handler twice — first with a
-    /// degraded placeholder, then with the final result — so the continuation
-    /// is resumed exactly once, on the non-degraded callback.
-    func requestLivePhoto(photoURL: URL, videoURL: URL) async throws -> PHLivePhoto {
-        try await withCheckedThrowingContinuation { continuation in
-            var hasResumed = false
-            _ = PHLivePhoto.request(
-                withResourceFileURLs: [photoURL, videoURL],
-                placeholderImage: nil,
-                targetSize: .zero,
-                contentMode: .aspectFit
-            ) { livePhoto, info in
-                let isDegraded = (info[PHLivePhotoInfoIsDegradedKey] as? NSNumber)?.boolValue ?? false
-                guard !isDegraded, !hasResumed else { return }
-                hasResumed = true
-                if let livePhoto {
-                    continuation.resume(returning: livePhoto)
-                } else {
-                    continuation.resume(throwing: ExportError.livePhotoAssemblyFailed)
-                }
+    /// Encode the finished movie once. All derived formats use its translated timeline.
+    func render(pair: LivePhotoAssetPair, edit: EditState, kind: OutputKind, bounce: Bool = false,
+                in directory: URL, progress: Progress? = nil) async throws -> RenderedOutput {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let visual = VisualState(from: edit)
+        let bundle = try await CompositionBuilder().makeBundle(pair: pair, editState: edit,
+                                                               visualBox: VisualStateBox(visual))
+        try Task.checkCancellation()
+        let window = edit.window(for: kind)
+        if kind == .gif {
+            let gif = directory.appendingPathComponent("Lively.gif")
+            try await writeGIF(bundle: bundle, window: window, bounce: bounce, to: gif, progress: progress)
+            return .file(gif)
+        }
+        let cameraStill = edit.keepOriginalStill ? pair.photoURL : nil
+        if kind == .still {
+            let still = directory.appendingPathComponent("Lively.jpg")
+            if let cameraStill {
+                try FilterEngine.shared.renderFilteredStill(photoURL: cameraStill, visual: visual,
+                                                           framing: edit.framing, to: still)
+            } else {
+                let frame = try await Self.frame(in: bundle.composition, composition: bundle.videoComposition,
+                                                 seconds: window.marker)
+                try Self.jpeg(frame.image).write(to: still)
             }
+            return .file(still)
+        }
+        let live = kind == .live
+        let movie = directory.appendingPathComponent(live ? "Lively.mov" : "Lively.mp4")
+        defer { if kind != .movie { try? FileManager.default.removeItem(at: movie) } }
+        try await exportMovie(bundle: bundle, window: window, url: movie, live: live, progress: progress)
+        try Task.checkCancellation()
+        if kind == .movie { return .file(movie) }
+
+        let frame = try await Self.frame(in: AVURLAsset(url: movie), seconds: window.marker)
+        progress?(0.90)
+        if kind == .motion {
+            let jpeg = directory.appendingPathComponent("Lively.MP.jpg")
+            try MotionPhoto.write(cover: Self.jpeg(frame.image), movie: movie, seconds: frame.actualTime.seconds, to: jpeg)
+            return .file(jpeg)
+        }
+        let ext = cameraStill?.pathExtension.lowercased() == "heic" ? "heic" : "jpg"
+        let still = directory.appendingPathComponent("Cover.\(ext)")
+        defer { try? FileManager.default.removeItem(at: still) }
+        if let cameraStill {
+            try FilterEngine.shared.renderFilteredStill(photoURL: cameraStill, visual: visual,
+                                                       framing: edit.framing, to: still)
+        } else {
+            try Self.jpeg(frame.image).write(to: still)
+        }
+        try Task.checkCancellation()
+        let result = try await LivePhotoAssembler().makePair(photoURL: still, videoURL: movie,
+                                                            marker: frame.actualTime, in: directory)
+        progress?(1)
+        return .pair(RenderedPair(photoURL: result.photoURL, videoURL: result.videoURL))
+    }
+
+    /// The generator reports the exact sample it returned, including variable-rate input.
+    static func frame(in asset: AVAsset, composition: AVVideoComposition? = nil,
+                      seconds: Double, maximum: CGFloat? = nil) async throws -> (image: CGImage, actualTime: CMTime) {
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = composition == nil
+        generator.videoComposition = composition
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        if let maximum { generator.maximumSize = CGSize(width: maximum, height: maximum) }
+        let t = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
+        do { return try await generator.image(at: t) }
+        catch {
+            try Task.checkCancellation()
+            generator.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 10)
+            generator.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 10)
+            return try await generator.image(at: t)
         }
     }
 
-    // MARK: - Photo library
-
-    /// Saves an assembled pair to the photo library as a new Live Photo.
-    /// Requires add-only authorization (`.authorized` or `.limited`).
-    func saveToPhotoLibrary(photoURL: URL, videoURL: URL) async throws {
-        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
-        guard status == .authorized || status == .limited else {
-            throw ExportError.photoLibraryDenied
+    private static func jpeg(_ image: CGImage) throws -> Data {
+        guard let data = UIImage(cgImage: image).jpegData(compressionQuality: 0.95) else {
+            throw ExportError.exportFailed(String(localized: "Could not encode the cover."))
         }
-
-        do {
-            try await PHPhotoLibrary.shared().performChanges {
-                let creation = PHAssetCreationRequest.forAsset()
-                let options = PHAssetResourceCreationOptions()
-                creation.addResource(with: .photo, fileURL: photoURL, options: options)
-                creation.addResource(with: .pairedVideo, fileURL: videoURL, options: options)
-            }
-        } catch {
-            throw ExportError.exportFailed(error.localizedDescription)
-        }
+        return data
     }
 
-    // MARK: - Shareable video
-
-    /// Renders a flat `.mp4` with filters, trim, and the audio mix baked in,
-    /// suitable for the share sheet. Progress maps the full 0...1 span.
-    func exportShareableVideo(pair: LivePhotoAssetPair,
-                              editState: EditState,
-                              in directory: URL,
-                              progress: (@Sendable (Double) -> Void)?) async throws -> URL {
-        progress?(0)
-
-        let snapshotBox = VisualStateBox(VisualState(from: editState))
-        let bundle = try await builder.makeBundle(
-            pair: pair,
-            editState: editState,
-            visualBox: snapshotBox
-        )
-
-        let outputURL = directory.appendingPathComponent(
-            "Lively-Share-\(UUID().uuidString).mp4"
-        )
-        try await exportComposition(
-            bundle: bundle,
-            to: outputURL,
-            fileType: .mp4,
-            progressSpan: 0...1,
-            progress: progress
-        )
-        return outputURL
-    }
-
-    // MARK: - Export session plumbing
-
-    /// Exports a bundle's composition (with its video composition and audio
-    /// mix) to `outputURL`, polling session progress into `progressSpan`.
-    private func exportComposition(bundle: CompositionBundle,
-                                   to outputURL: URL,
-                                   fileType: AVFileType,
-                                   progressSpan: ClosedRange<Double>,
-                                   progress: (@Sendable (Double) -> Void)?) async throws {
-        guard let session = AVAssetExportSession(
-            asset: bundle.composition,
-            presetName: AVAssetExportPresetHighestQuality
-        ) else {
-            throw ExportError.exportFailed("An export session couldn't be created.")
+    /// Keep a running cancellation handler from startup through the last encoder callback.
+    private func exportMovie(bundle: CompositionBundle, window: ClipWindow, url: URL,
+                             live: Bool, progress: Progress?) async throws {
+        guard let session = AVAssetExportSession(asset: bundle.composition, presetName: AVAssetExportPresetHighestQuality) else {
+            throw ExportError.exportFailed(String(localized: "Cannot prepare the video encoder."))
         }
-
-        try? FileManager.default.removeItem(at: outputURL)
-        session.outputURL = outputURL
-        session.outputFileType = fileType
+        session.outputURL = url
+        session.outputFileType = live ? .mov : .mp4
         session.videoComposition = bundle.videoComposition
         session.audioMix = bundle.audioMix
+        session.audioTimePitchAlgorithm = .timeDomain
+        session.timeRange = CMTimeRange(start: CMTime(seconds: window.start, preferredTimescale: 600),
+                                        duration: CMTime(seconds: window.duration, preferredTimescale: 600))
         session.shouldOptimizeForNetworkUse = true
-
-        // Poll the session's progress every 200 ms while the export runs,
-        // mapping the raw 0...1 fraction into the caller's span.
-        var poller: Task<Void, Never>?
-        if let progress {
-            poller = Task.detached(priority: .utility) {
-                while !Task.isCancelled {
-                    let fraction = Double(min(max(session.progress, 0), 1))
-                    let mapped = progressSpan.lowerBound
-                        + fraction * (progressSpan.upperBound - progressSpan.lowerBound)
-                    progress(mapped)
-                    try? await Task.sleep(for: .milliseconds(200))
-                }
+        let ticker = Task {
+            while !Task.isCancelled {
+                progress?(Double(session.progress) * 0.86)
+                try? await Task.sleep(for: .milliseconds(150))
             }
         }
+        defer { ticker.cancel() }
+        try Task.checkCancellation()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                session.exportAsynchronously { continuation.resume() }
+                if Task.isCancelled { session.cancelExport() }
+            }
+        } onCancel: { session.cancelExport() }
+        try Task.checkCancellation()
+        guard session.status == .completed else {
+            throw ExportError.exportFailed(session.error?.localizedDescription ?? String(localized: "The movie could not be written."))
+        }
+    }
 
-        // exportAsynchronously always invokes its handler exactly once, so
-        // bridging with a non-throwing continuation and checking status
-        // afterwards is safe (and remains iOS 17 compatible).
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            session.exportAsynchronously {
-                continuation.resume()
+    /// Cumulative centisecond quantisation prevents cumulative GIF timing drift.
+    /// The reverse pass skips both endpoints and decodes on demand to bound memory.
+    private func writeGIF(bundle: CompositionBundle, window: ClipWindow, bounce: Bool,
+                          to url: URL, progress: Progress?) async throws {
+        let count = max(2, Int((window.duration * 12).rounded()))
+        let order = Array(0..<count) + (bounce ? Array((1..<(count - 1)).reversed()) : [])
+        guard let writer = CGImageDestinationCreateWithURL(url as CFURL, UTType.gif.identifier as CFString,
+                                                           order.count, nil) else {
+            throw ExportError.exportFailed(String(localized: "Cannot prepare GIF."))
+        }
+        CGImageDestinationSetProperties(writer, [kCGImagePropertyGIFDictionary:
+            [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary)
+        let generator = AVAssetImageGenerator(asset: bundle.composition)
+        generator.maximumSize = CGSize(width: 480, height: 480)
+        generator.videoComposition = bundle.videoComposition
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        let step = window.duration / Double(count)
+        for (i, index) in order.enumerated() {
+            try Task.checkCancellation()
+            let t = CMTime(seconds: window.start + Double(index) * step, preferredTimescale: 600)
+            let image = try await generator.image(at: t).image
+            let cs = (Double(i + 1) * step * 100).rounded() - (Double(i) * step * 100).rounded()
+            CGImageDestinationAddImage(writer, image, [kCGImagePropertyGIFDictionary:
+                [kCGImagePropertyGIFDelayTime: cs / 100, kCGImagePropertyGIFUnclampedDelayTime: cs / 100]] as CFDictionary)
+            progress?(Double(i + 1) / Double(order.count))
+        }
+        guard CGImageDestinationFinalize(writer) else { throw ExportError.exportFailed(String(localized: "Could not finish the GIF.")) }
+    }
+
+    // MARK: - PhotoKit
+
+    func requestLivePhoto(_ pair: RenderedPair) async throws -> PHLivePhoto {
+        let image = UIImage(contentsOfFile: pair.photoURL.path)
+        return try await withCheckedThrowingContinuation { continuation in
+            _ = PHLivePhoto.request(withResourceFileURLs: [pair.photoURL, pair.videoURL],
+                                    placeholderImage: image, targetSize: CGSize(width: 1080, height: 1440),
+                                    contentMode: .aspectFit) { photo, info in
+                guard info[PHLivePhotoInfoIsDegradedKey] as? Bool != true else { return }
+                if let photo { continuation.resume(returning: photo) }
+                else { continuation.resume(throwing: ExportError.livePhotoAssemblyFailed) }
             }
         }
-        poller?.cancel()
+    }
 
-        switch session.status {
-        case .completed:
-            progress?(progressSpan.upperBound)
-        case .cancelled:
-            throw ExportError.exportFailed("The export was cancelled.")
-        default:
-            let reason = session.error?.localizedDescription ?? "The video couldn't be written."
-            throw ExportError.exportFailed(reason)
+    func saveToPhotoLibrary(_ pair: RenderedPair) async throws {
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited else { throw ExportError.photoLibraryDenied }
+        try Task.checkCancellation()
+        try await PHPhotoLibrary.shared().performChanges {
+            let creation = PHAssetCreationRequest.forAsset()
+            creation.addResource(with: .photo, fileURL: pair.photoURL, options: nil)
+            creation.addResource(with: .pairedVideo, fileURL: pair.videoURL, options: nil)
         }
     }
 }

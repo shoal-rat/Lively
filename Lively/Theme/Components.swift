@@ -2,12 +2,7 @@
 //  Components.swift
 //  Lively
 //
-//  The shared flat design system: button styles, panel chrome, labeled
-//  sliders, badges, and the editor's tool tab bar. Every visual constant
-//  comes from FlatTheme — solid fills and hairline borders only, no
-//  shadows, gradients, or materials. Views compose these components plus
-//  plain SwiftUI and nothing else.
-//
+//  Shared actions, inspectors, sliders and navigation for the editor.
 
 import SwiftUI
 
@@ -28,7 +23,7 @@ struct FlatPrimaryButtonStyle: ButtonStyle {
             .frame(maxWidth: .infinity)
             .background(
                 RoundedRectangle(cornerRadius: FlatTheme.cornerRadius, style: .continuous)
-                    .fill(FlatTheme.accent)
+                    .fill(FlatTheme.action)
             )
             .opacity(configuration.isPressed ? 0.85 : 1)
             .scaleEffect(configuration.isPressed ? 0.96 : 1)
@@ -86,7 +81,7 @@ struct FlatIconButton: View {
             Image(systemName: systemName)
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(FlatTheme.ink)
-                .frame(width: 36, height: 36)
+                .frame(width: FlatTheme.hit - 4, height: FlatTheme.hit - 4)
                 .background(Circle().fill(FlatTheme.surfaceSecondary))
                 .overlay(
                     Circle()
@@ -94,7 +89,9 @@ struct FlatIconButton: View {
                 )
         }
         .buttonStyle(FlatIconPressStyle())
-        .accessibilityLabel(label)
+        .frame(width: FlatTheme.hit, height: FlatTheme.hit)
+        .contentShape(Rectangle())
+        .accessibilityLabel(Text(LocalizedStringKey(label)))
     }
 }
 
@@ -111,7 +108,7 @@ private struct FlatIconPressStyle: ButtonStyle {
 
 // MARK: - PanelContainer
 
-/// The chrome around every tool panel: a fixed-height surface slab with a
+/// The chrome around every tool panel: a flexible surface with a
 /// hairline top edge separating it from the canvas above. Content gets the
 /// standard padding and fills the panel from the top.
 struct PanelContainer<Content: View>: View {
@@ -130,7 +127,7 @@ struct PanelContainer<Content: View>: View {
                 .padding(FlatTheme.padding)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .frame(height: FlatTheme.panelHeight)
+        .frame(maxHeight: .infinity)
         .background(FlatTheme.surface)
     }
 }
@@ -146,7 +143,7 @@ struct SectionHeader: View {
     }
 
     var body: some View {
-        Text(title.uppercased())
+        Text(LocalizedStringKey(title)).textCase(.uppercase)
             .font(FlatTheme.headerFont())
             .kerning(1.1)
             .foregroundStyle(FlatTheme.inkSecondary)
@@ -162,6 +159,7 @@ struct SectionHeader: View {
 /// place by default. Double-tapping the label snaps the value back to
 /// `defaultValue`.
 struct FlatSlider: View {
+    @Environment(EditorViewModel.self) private var model
     private let label: String
     @Binding private var value: Double
     private let range: ClosedRange<Double>
@@ -182,7 +180,7 @@ struct FlatSlider: View {
 
     var body: some View {
         HStack(spacing: FlatTheme.spacingTight) {
-            Text(label)
+            Text(LocalizedStringKey(label))
                 .font(FlatTheme.labelFont())
                 .foregroundStyle(FlatTheme.ink)
                 .lineLimit(1)
@@ -191,9 +189,9 @@ struct FlatSlider: View {
                 .onTapGesture(count: 2) { resetToDefault() }
                 .accessibilityHidden(true)
 
-            Slider(value: $value, in: range)
+            Slider(value: $value, in: range, onEditingChanged: model.group)
                 .tint(FlatTheme.accent)
-                .accessibilityLabel(label)
+                .accessibilityLabel(Text(LocalizedStringKey(label)))
                 .accessibilityValue(formattedValue)
 
             Text(formattedValue)
@@ -203,7 +201,7 @@ struct FlatSlider: View {
                 .frame(minWidth: 44, alignment: .trailing)
         }
         .accessibilityElement(children: .contain)
-        .accessibilityAction(named: "Reset \(label)") { resetToDefault() }
+        .accessibilityAction(named: "Reset \(Text(LocalizedStringKey(label)))") { resetToDefault() }
     }
 
     private var formattedValue: String {
@@ -220,36 +218,9 @@ struct FlatSlider: View {
     }
 }
 
-// MARK: - LiveBadge
+// MARK: - Tool tray
 
-/// The amber "LIVE" pill shown over the preview canvas, mirroring the
-/// system Live Photo badge with the concentric-circles glyph.
-struct LiveBadge: View {
-
-    init() {}
-
-    var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: "livephoto")
-                .font(.system(size: 11, weight: .semibold))
-            Text("LIVE")
-                .font(FlatTheme.captionFont())
-                .kerning(0.8)
-        }
-        .foregroundStyle(FlatTheme.canvas)
-        .padding(.vertical, 4)
-        .padding(.horizontal, FlatTheme.spacingTight)
-        .background(Capsule().fill(FlatTheme.amber))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Live Photo")
-    }
-}
-
-// MARK: - ToolTabBar
-
-/// The editor's flat bottom bar: five icon-and-title tabs over the surface
-/// color with a hairline top edge. The selected tab is tinted accent, the
-/// rest ink-secondary.
+/// The tool tray stays below the scrolled content.
 struct ToolTabBar: View {
     @Binding private var selection: EditorTool
 
@@ -267,6 +238,7 @@ struct ToolTabBar: View {
                     tab(for: tool)
                 }
             }
+            .padding(.horizontal, FlatTheme.spacingTight)
             .padding(.top, FlatTheme.spacingTight)
             .padding(.bottom, FlatTheme.spacingTight)
         }
@@ -281,15 +253,19 @@ struct ToolTabBar: View {
             VStack(spacing: 3) {
                 Image(systemName: tool.icon)
                     .font(.system(size: 18, weight: isSelected ? .semibold : .regular))
-                Text(tool.title)
+                Text(LocalizedStringKey(tool.title))
                     .font(FlatTheme.captionFont())
             }
             .foregroundStyle(isSelected ? FlatTheme.accent : FlatTheme.inkSecondary)
+            .frame(minHeight: FlatTheme.hit)
+            .frame(maxWidth: .infinity)
+            .background(isSelected ? FlatTheme.accent.opacity(0.10) : .clear,
+                        in: RoundedRectangle(cornerRadius: FlatTheme.chipRadius))
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(tool.title)
+        .accessibilityLabel(Text(LocalizedStringKey(tool.title)))
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }
 }

@@ -132,14 +132,11 @@ struct EditState: Equatable {
     /// nil until a source is loaded; then always a concrete range.
     var trim: TrimSettings?
 
-    /// True when anything differs from a freshly loaded Live Photo.
-    func hasEdits(videoDuration: TimeInterval) -> Bool {
-        if filter != .original { return true }
-        if !adjustments.isIdentity { return true }
-        if !audio.isDefault { return true }
-        if let trim, !trim.isFullRange(of: videoDuration) { return true }
-        return false
-    }
+    /// Absolute time in the untrimmed source, independent of player rate.
+    var cover: TimeInterval = 0
+    var keepOriginalStill = false
+    var speed: Double = 1
+    var framing = Framing()
 
     /// True when the visual pipeline (filter or adjustments) does anything.
     var hasVisualEdits: Bool {

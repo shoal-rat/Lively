@@ -1,251 +1,182 @@
-//
-//  HomeView.swift
-//  Lively
-//
-//  The landing screen: a flat coral hero, a PhotosPicker restricted to
-//  Live Photos, and three feature cards previewing what the editor does.
-//  Picking an item assigns EditorViewModel.pickerItem, which kicks off
-//  loading; while that runs a flat overlay covers the screen, and any
-//  failure surfaces through the shared error alert.
-//
-
+// HomeView.swift
+// Three import routes and a locally generated, editable scene.
 import SwiftUI
 import PhotosUI
-
-// MARK: - HomeView
+import UniformTypeIdentifiers
 
 struct HomeView: View {
-
     @Environment(EditorViewModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var movie: PhotosPickerItem?
+    @State private var photo: PhotosPickerItem?
+    @State private var files = false
+    @State private var help = false
+    @State private var paused = false
+    @State private var epoch = Date()
+    @State private var frozen: TimeInterval = 0
 
     var body: some View {
-        @Bindable var model = model
-
-        ZStack {
-            FlatTheme.background
-                .ignoresSafeArea()
-
-            VStack(spacing: FlatTheme.spacing) {
-                Spacer()
-                hero
-                Spacer()
-
-                PhotosPicker(
-                    selection: $model.pickerItem,
-                    matching: .livePhotos,
-                    photoLibrary: .shared()
-                ) {
-                    pickerLabel
+        GeometryReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: FlatTheme.inset) {
+                    masthead
+                    VStack(alignment: .leading, spacing: FlatTheme.small) {
+                        Text("Make a Live Photo")
+                            .font(FlatTheme.display).minimumScaleFactor(0.75)
+                        Text("Pick a frame. Keep the motion and sound.")
+                            .font(.subheadline).foregroundStyle(FlatTheme.inkSecondary)
+                    }
+                    sampleCard(height: min(335, max(198, proxy.size.height * 0.37)))
+                    importActions
+                    HStack(spacing: FlatTheme.small) {
+                        Image(systemName: "lock.fill")
+                        Text("Edited on this iPhone. Originals stay intact.")
+                    }
+                    .font(.footnote).foregroundStyle(FlatTheme.inkSecondary)
+                    .frame(maxWidth: .infinity)
                 }
-                .disabled(model.isLoadingSource)
-
-                PhotosPicker(
-                    selection: $model.videoPickerItem,
-                    matching: .videos,
-                    photoLibrary: .shared()
-                ) {
-                    videoPickerLabel
-                }
-                .disabled(model.isLoadingSource)
-
-                featureCards
-                    .padding(.top, FlatTheme.spacingTight)
+                .padding(FlatTheme.inset)
+                .frame(maxWidth: 620)
+                .frame(maxWidth: .infinity, minHeight: proxy.size.height, alignment: .top)
             }
-            .padding(FlatTheme.padding)
-
+        }
+        .background(FlatTheme.background.ignoresSafeArea())
+        .foregroundStyle(FlatTheme.ink)
+        .disabled(model.isLoadingSource)
+        .overlay {
             if model.isLoadingSource {
-                loadingOverlay
+                ZStack {
+                    FlatTheme.canvas.opacity(0.45).ignoresSafeArea()
+                    ProgressView("Opening clip…")
+                        .padding(FlatTheme.inset)
+                        .background(FlatTheme.surface, in: RoundedRectangle(cornerRadius: FlatTheme.cornerRadius))
+                }
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: model.isLoadingSource)
-        .sheet(item: $model.pendingVideo, onDismiss: {
-            // Interactive swipe-down bypasses the Cancel button; make sure the
-            // staged video copy is cleaned up either way.
-            model.cancelPendingVideo()
-        }) {
-            video in
-            VideoConvertView(video: video)
+        .onChange(of: movie) { _, value in
+            if let value { movie = nil; Task { await model.pick(value, live: false, autoplay: !reduceMotion) } }
         }
-        .alert(
-            "Something Went Wrong",
-            isPresented: Binding(
-                // While the conversion sheet is up its own alert presents the
-                // error; suppress this one so UIKit isn't asked to present
-                // from a view that is already presenting.
-                get: { model.errorMessage != nil && model.pendingVideo == nil },
-                set: { isPresented in
-                    if !isPresented { model.errorMessage = nil }
-                }
-            )
-        ) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(model.errorMessage ?? "")
+        .onChange(of: photo) { _, value in
+            if let value { photo = nil; Task { await model.pick(value, live: true, autoplay: !reduceMotion) } }
+        }
+        .fileImporter(isPresented: $files, allowedContentTypes: [.movie, .jpeg]) { result in
+            switch result {
+            case .success(let url): Task { await model.open(.file(url), autoplay: !reduceMotion) }
+            case .failure(let error): model.errorMessage = error.localizedDescription
+            }
+        }
+        .alert("Couldn’t open clip", isPresented: Binding(get: { model.errorMessage != nil && !model.hasSource },
+                                                         set: { if !$0 { model.errorMessage = nil } })) {
+            Button("OK") { model.errorMessage = nil }
+        } message: { Text(model.errorMessage ?? "") }
+        .sheet(isPresented: $help) { StudioHelp() }
+    }
+
+    private var masthead: some View {
+        HStack(spacing: FlatTheme.spacingTight) {
+            Image(systemName: "livephoto").font(FlatTheme.wordmark).foregroundStyle(FlatTheme.accent)
+            Text(verbatim: "Lively").font(FlatTheme.wordmark)
+            Spacer()
+            FlatIconButton(systemName: "questionmark", label: "How to use Lively") { help = true }
         }
     }
 
-    // MARK: - Hero
-
-    /// App mark, name, and tagline.
-    private var hero: some View {
-        VStack(spacing: FlatTheme.spacing) {
-            ZStack {
-                Circle()
-                    .fill(FlatTheme.accent)
-                    .frame(width: 140, height: 140)
-
-                Image(systemName: "livephoto")
-                    .font(.system(size: 72, weight: .regular))
-                    .foregroundStyle(.white)
+    private func sampleCard(height: CGFloat) -> some View {
+        ZStack(alignment: .bottomLeading) {
+            TimelineView(.animation(minimumInterval: 1/24, paused: paused || reduceMotion || model.isLoadingSource)) { tick in
+                let t = reduceMotion ? 1.5 : (paused ? frozen : tick.date.timeIntervalSince(epoch))
+                Canvas { context, size in
+                    context.withCGContext { Harbor.paint($0, size: size, phase: t.truncatingRemainder(dividingBy: 3)/3) }
+                }
             }
             .accessibilityHidden(true)
-
-            Text("Lively")
-                .font(FlatTheme.titleFont())
-                .foregroundStyle(FlatTheme.ink)
-
-            Text("Give your Live Photos a life of their own.")
-                .font(FlatTheme.labelFont())
-                .foregroundStyle(FlatTheme.inkSecondary)
-                .multilineTextAlignment(.center)
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    // MARK: - Picker label
-
-    /// Label for the PhotosPicker, drawn to match the flat primary button
-    /// look: solid accent fill, white rounded-semibold text.
-    private var pickerLabel: some View {
-        HStack(spacing: FlatTheme.spacingTight) {
-            Image(systemName: "photo.on.rectangle")
-            Text("Choose a Live Photo")
-        }
-        .font(.system(.body, design: .rounded).weight(.semibold))
-        .foregroundStyle(.white)
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, FlatTheme.spacing)
-        .padding(.horizontal, FlatTheme.padding)
-        .background(
-            FlatTheme.accent,
-            in: RoundedRectangle(cornerRadius: FlatTheme.cornerRadius, style: .continuous)
-        )
-    }
-
-    /// Label for the video PhotosPicker, drawn to match the flat secondary
-    /// button look: quiet surface fill with a hairline border.
-    private var videoPickerLabel: some View {
-        HStack(spacing: FlatTheme.spacingTight) {
-            Image(systemName: "film")
-            Text("Turn a Video into a Live Photo")
-        }
-        .font(.system(.body, design: .rounded).weight(.semibold))
-        .foregroundStyle(FlatTheme.ink)
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, FlatTheme.spacing)
-        .padding(.horizontal, FlatTheme.padding)
-        .background(
-            FlatTheme.surfaceSecondary,
-            in: RoundedRectangle(cornerRadius: FlatTheme.cornerRadius, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: FlatTheme.cornerRadius, style: .continuous)
-                .strokeBorder(FlatTheme.hairline, lineWidth: FlatTheme.hairlineWidth)
-        )
-    }
-
-    // MARK: - Feature cards
-
-    /// Three flat cards summarizing the editor's marquee features.
-    private var featureCards: some View {
-        HStack(alignment: .top, spacing: FlatTheme.spacing) {
-            FeatureCard(
-                icon: "camera.filters",
-                tint: FlatTheme.accent,
-                title: "Vivid Filters",
-                caption: "Looks that move with you."
-            )
-            FeatureCard(
-                icon: "music.note",
-                tint: FlatTheme.ocean,
-                title: "Add Soundtrack",
-                caption: "Music or a voiceover."
-            )
-            FeatureCard(
-                icon: "livephoto",
-                tint: FlatTheme.amber,
-                title: "Re-Live It",
-                caption: "Save a new Live Photo."
-            )
-        }
-        .fixedSize(horizontal: false, vertical: true)
-    }
-
-    // MARK: - Loading overlay
-
-    /// Flat overlay shown while the picked Live Photo is being prepared.
-    private var loadingOverlay: some View {
-        ZStack {
-            FlatTheme.canvas.opacity(0.45)
-                .ignoresSafeArea()
-
-            VStack(spacing: FlatTheme.spacing) {
-                ProgressView()
-                    .tint(FlatTheme.accent)
-
-                Text("Preparing your Live Photo…")
-                    .font(FlatTheme.labelFont())
-                    .foregroundStyle(FlatTheme.ink)
+            LinearGradient(colors: [.clear, FlatTheme.canvas.opacity(0.78)], startPoint: .center, endPoint: .bottom)
+            HStack(alignment: .bottom) {
+                VStack(alignment: .leading, spacing: FlatTheme.small) {
+                    Text("SAMPLE  /  03 S").font(FlatTheme.eyebrow).tracking(1)
+                    Text("Sundown").font(FlatTheme.titleFont())
+                }
+                .foregroundStyle(.white)
+                Spacer(minLength: FlatTheme.small)
+                Button { Task { await model.open(.sample, autoplay: !reduceMotion) } } label: {
+                    Label("Try sample", systemImage: "play.fill")
+                        .lineLimit(1).minimumScaleFactor(0.75)
+                        .font(FlatTheme.headerFont()).foregroundStyle(FlatTheme.canvas)
+                        .padding(.horizontal, FlatTheme.spacing).frame(minHeight: FlatTheme.hit)
+                        .background(.white, in: Capsule())
+                }
+                .buttonStyle(.plain)
             }
-            .padding(FlatTheme.padding * 1.5)
-            .background(
-                FlatTheme.surface,
-                in: RoundedRectangle(cornerRadius: FlatTheme.cornerRadius)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: FlatTheme.cornerRadius)
-                    .strokeBorder(FlatTheme.hairline, lineWidth: FlatTheme.hairlineWidth)
-            )
+            .padding(FlatTheme.padding)
         }
-        .transition(.opacity)
-        .accessibilityElement(children: .combine)
+        .frame(height: height)
+        .overlay(alignment: .topTrailing) {
+            if !reduceMotion {
+                Button {
+                    if paused { epoch = Date().addingTimeInterval(-frozen) }
+                    else { frozen = Date().timeIntervalSince(epoch) }
+                    paused.toggle()
+                } label: {
+                    Image(systemName: paused ? "play.fill" : "pause.fill")
+                        .foregroundStyle(.white).font(FlatTheme.headerFont())
+                        .frame(width: 34, height: 34).background(FlatTheme.canvas.opacity(0.5), in: Circle())
+                        .frame(width: FlatTheme.hit, height: FlatTheme.hit)
+                }
+                .accessibilityLabel(paused ? Text("Play sample") : Text("Pause sample"))
+                .padding(FlatTheme.spacingTight)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: FlatTheme.heroRadius, style: .continuous))
+    }
+
+    private var importActions: some View {
+        VStack(spacing: FlatTheme.spacing) {
+            PhotosPicker(selection: $movie, matching: .videos, preferredItemEncoding: .current) {
+                action("Open video", "film")
+            }.buttonStyle(FlatPrimaryButtonStyle())
+            PhotosPicker(selection: $photo, matching: .livePhotos, preferredItemEncoding: .current) {
+                action("Edit Live Photo", "livephoto")
+            }.buttonStyle(FlatSecondaryButtonStyle())
+            Button { files = true } label: {
+                Label("Open from Files", systemImage: "folder")
+                    .font(FlatTheme.headerFont()).frame(minHeight: FlatTheme.hit)
+            }.foregroundStyle(FlatTheme.accent)
+        }
+    }
+
+    private func action(_ title: LocalizedStringKey, _ symbol: String) -> some View {
+        HStack(spacing: FlatTheme.spacing) {
+            Image(systemName: symbol).font(FlatTheme.bigIcon).frame(width: 28)
+            Text(title)
+            Spacer(minLength: 0)
+            Image(systemName: "arrow.up.right").font(FlatTheme.icon)
+        }.frame(minHeight: 34)
     }
 }
 
-// MARK: - FeatureCard
-
-/// One flat surface card with a tinted icon, a two-word title, and a
-/// one-line caption. Hairline border, no shadows.
-private struct FeatureCard: View {
-    let icon: String
-    let tint: Color
-    let title: String
-    let caption: String
-
+/// Explain the difference between a Photos save and a portable file at the point of entry.
+private struct StudioHelp: View {
+    @Environment(\.dismiss) private var dismiss
     var body: some View {
-        VStack(alignment: .leading, spacing: FlatTheme.spacingTight) {
-            Image(systemName: icon)
-                .font(.system(.body, design: .rounded).weight(.semibold))
-                .foregroundStyle(tint)
-
-            Text(title)
-                .font(FlatTheme.labelFont())
-                .foregroundStyle(FlatTheme.ink)
-
-            Text(caption)
-                .font(FlatTheme.captionFont())
-                .foregroundStyle(FlatTheme.inkSecondary)
+        NavigationStack {
+            List {
+                Section("Choose a clip") {
+                    Text("Open a video or Live Photo from Photos. From Files you can also open an original Android Motion Photo JPEG.")
+                    Text("Try Sundown to explore the editor without picking a personal video.")
+                }
+                Section("Choose a cover") {
+                    Text("Move the clip to find your moment. Drag the cover slider or step one frame at a time. Hold the comparison button to see the original color.")
+                }
+                Section("Save or share") {
+                    Text("Live Photo saves a new item in Photos with up to three seconds of motion around the cover. Video shares the entire selection.")
+                    Text("For Android, share the Motion Photo as a file. Some messaging apps remove video when they resize images.")
+                }
+                Section("Privacy") {
+                    Text("Processing stays on your device. Photos may download selected items from iCloud. Lively asks to add to your library only when you save.")
+                }
+            }
+            .navigationTitle("Lively")
+            .toolbar { Button("Done") { dismiss() } }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(FlatTheme.spacing)
-        .background(
-            FlatTheme.surface,
-            in: RoundedRectangle(cornerRadius: FlatTheme.cornerRadius)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: FlatTheme.cornerRadius)
-                .strokeBorder(FlatTheme.hairline, lineWidth: FlatTheme.hairlineWidth)
-        )
-        .accessibilityElement(children: .combine)
     }
 }

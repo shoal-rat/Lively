@@ -15,10 +15,10 @@ import UniformTypeIdentifiers
 
 // MARK: - LivePhotoAssetPair
 
-/// The extracted file pair backing a Live Photo editing session.
+/// The video is always present. Only native Live Photos have a separate camera still.
 struct LivePhotoAssetPair: Sendable {
     /// Extracted still image (heic/jpg) inside the working directory.
-    let photoURL: URL
+    let photoURL: URL?
     /// Extracted paired video (mov) inside the working directory.
     let videoURL: URL
 }
@@ -37,11 +37,11 @@ enum LivePhotoLoaderError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .notALivePhoto:
-            return "That item isn't a Live Photo. Please choose a Live Photo from your library."
+            return String(localized: "That item isn't a Live Photo. Please choose a Live Photo from your library.")
         case .missingResources:
-            return "This Live Photo is missing its photo or video data, so it can't be edited."
+            return String(localized: "This Live Photo is missing its photo or video data, so it can't be edited.")
         case .extractionFailed(let detail):
-            return "The Live Photo couldn't be prepared for editing. \(detail)"
+            return String(localized: "The Live Photo couldn't be prepared for editing. \(detail)")
         }
     }
 }
@@ -79,8 +79,12 @@ final class LivePhotoLoader: Sendable {
     func extractPair(from livePhoto: PHLivePhoto, into directory: URL) async throws -> LivePhotoAssetPair {
         let resources = PHAssetResource.assetResources(for: livePhoto)
 
-        guard let photoResource = resources.first(where: { $0.type == .photo }),
-              let videoResource = resources.first(where: { $0.type == .pairedVideo }) else {
+        // Use the two resources from the same version of an edited Live Photo.
+        let fullPhoto = resources.first { $0.type == .fullSizePhoto }
+        let fullMovie = resources.first { $0.type == .fullSizePairedVideo }
+        let useFullSize = fullPhoto != nil && fullMovie != nil
+        guard let photoResource = useFullSize ? fullPhoto : resources.first(where: { $0.type == .photo }),
+              let videoResource = useFullSize ? fullMovie : resources.first(where: { $0.type == .pairedVideo }) else {
             throw LivePhotoLoaderError.missingResources
         }
 
